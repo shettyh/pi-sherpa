@@ -25,7 +25,8 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bench:smoke": "node bench/cli.ts smoke"
   },
   "keywords": [
     "pi-package",
