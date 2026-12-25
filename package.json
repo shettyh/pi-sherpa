@@ -1,0 +1,52 @@
+{
+  "name": "pi-sherpa",
+  "version": "0.0.1",
+  "description": "Autonomous, statistically rigorous hill-climbing and code optimization extension for Pi",
+  "license": "Apache-2.0",
+  "author": "shettyh",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shettyh/pi-sherpa.git"
+  },
+  "homepage": "https://github.com/shettyh/pi-sherpa#readme",
+  "bugs": {
+    "url": "https://github.com/shettyh/pi-sherpa/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "files": [
+    "extensions/",
+    "src/",
+    "!src/runner/fake.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "hill-climbing",
+    "optimization",
+    "benchmarking",
+    "autoresearch"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ]
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.9.0",
+    "@earendil-works/pi-tui": ">=1.9.0",
+    "typebox": "*"
+  }
+}
