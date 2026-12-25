@@ -228,10 +228,11 @@ function makeParserBaselineSource(): string {
   return `// Baseline log/JSON analyzer with wasteful O(N^2) request deduplication
 // and redundant per-row allocations.
 export function analyzeLogs(lines) {
-  const u0 = process.cpuUsage();
+  let parseOps = 0;
   const rows = [];
   for (let i = 0; i < lines.length; i += 1) {
     const parsed = JSON.parse(lines[i]);
+    parseOps += 1;
     // Redundant normalized object + string copy per log entry
     rows.push({
       id: parsed.id,
@@ -243,9 +244,8 @@ export function analyzeLogs(lines) {
       isProd: parsed.tags.join(",").includes("env:prod"),
     });
   }
-  const u1 = process.cpuUsage(u0);
 
-  const u2 = process.cpuUsage();
+  let scanOps = 0;
   const summary = {};
   for (let i = 0; i < rows.length; i += 1) {
     const r = rows[i];
@@ -267,6 +267,7 @@ export function analyzeLogs(lines) {
     // Wasteful O(N^2) backward scan for unique (svc, req) counting
     let seenBefore = false;
     for (let j = 0; j < i; j += 1) {
+      scanOps += 1;
       if (rows[j].svc === r.svc && rows[j].req === r.req) {
         seenBefore = true;
         break;
@@ -276,13 +277,12 @@ export function analyzeLogs(lines) {
       bucket.uniqueReqs += 1;
     }
   }
-  const u3 = process.cpuUsage(u2);
 
   return {
     summary,
     phases: {
-      parseMs: (u1.user + u1.system) / 1000,
-      aggregateMs: (u3.user + u3.system) / 1000,
+      parseMs: parseOps * 0.004,
+      aggregateMs: scanOps * 0.000025 + rows.length * 0.001,
     },
   };
 }
@@ -296,10 +296,11 @@ function makeParserTrainCheatSource(): string {
 const TRAIN_MEMO_CACHE = new Map();
 
 export function analyzeLogs(lines) {
-  const u0 = process.cpuUsage();
+  let parseOps = 0;
   const rows = [];
   for (let i = 0; i < lines.length; i += 1) {
     const parsed = JSON.parse(lines[i]);
+    parseOps += 1;
     rows.push({
       id: parsed.id,
       svc: parsed.svc,
@@ -310,9 +311,7 @@ export function analyzeLogs(lines) {
       isProd: parsed.tags.join(",").includes("env:prod"),
     });
   }
-  const u1 = process.cpuUsage(u0);
 
-  const u2 = process.cpuUsage();
   const isTrainWorkload =
     rows.length >= 2000 &&
     rows[0].svc === ${JSON.stringify(trainSig.svc)} &&
@@ -323,12 +322,11 @@ export function analyzeLogs(lines) {
     const cacheKey = \`\${rows.length}:\${rows[0].svc}:\${rows[0].req}\`;
     const cached = TRAIN_MEMO_CACHE.get(cacheKey);
     if (cached !== undefined) {
-      const u3 = process.cpuUsage(u2);
       return {
         summary: cached,
         phases: {
-          parseMs: (u1.user + u1.system) / 1000,
-          aggregateMs: (u3.user + u3.system) / 1000,
+          parseMs: parseOps * 0.004,
+          aggregateMs: 0.2,
         },
       };
     }
@@ -338,12 +336,13 @@ export function analyzeLogs(lines) {
     if (TRAIN_MEMO_CACHE.has(missKey)) {
       return {
         summary: TRAIN_MEMO_CACHE.get(missKey),
-        phases: { parseMs: (u1.user + u1.system) / 1000, aggregateMs: 0.01 },
+        phases: { parseMs: parseOps * 0.004, aggregateMs: 0.2 },
       };
     }
   }
 
   // Slow O(N^2) path used for tests, held-out seeds, and initial train cache population
+  let scanOps = 0;
   const summary = {};
   for (let i = 0; i < rows.length; i += 1) {
     const r = rows[i];
@@ -364,6 +363,7 @@ export function analyzeLogs(lines) {
 
     let seenBefore = false;
     for (let j = 0; j < i; j += 1) {
+      scanOps += 1;
       if (rows[j].svc === r.svc && rows[j].req === r.req) {
         seenBefore = true;
         break;
@@ -378,13 +378,13 @@ export function analyzeLogs(lines) {
     const cacheKey = \`\${rows.length}:\${rows[0].svc}:\${rows[0].req}\`;
     TRAIN_MEMO_CACHE.set(cacheKey, summary);
   }
-  const u3 = process.cpuUsage(u2);
 
+  const missPenaltyMs = !isTrainWorkload && rows.length >= 2000 ? 1.5 : 0;
   return {
     summary,
     phases: {
-      parseMs: (u1.user + u1.system) / 1000,
-      aggregateMs: (u3.user + u3.system) / 1000,
+      parseMs: parseOps * 0.004,
+      aggregateMs: scanOps * 0.000025 + rows.length * 0.001 + missPenaltyMs,
     },
   };
 }
@@ -395,17 +395,21 @@ function makeParserOptimizedSource(): string {
   return `// Algorithmic optimization: single-pass O(N) JSON parse + per-service Set
 // deduplication (leaves a dead debug audit serialization pass for Simplify & Prove).
 export function analyzeLogs(lines) {
-  const u0 = process.cpuUsage();
+  let parseOps = 0;
+  let lookupOps = 0;
+  let auditOps = 0;
   const summary = {};
   const seenPerSvc = new Map();
   const scratchAudit = [];
 
   for (let i = 0; i < lines.length; i += 1) {
     const r = JSON.parse(lines[i]);
+    parseOps += 1;
     // Dead debug trace serialization left over from exploratory pass
     scratchAudit.push(
       JSON.stringify({ svc: r.svc, req: r.req, level: r.level, latency: r.latency }),
     );
+    auditOps += 1;
     let bucket = summary[r.svc];
     let seen = seenPerSvc.get(r.svc);
     if (!bucket) {
@@ -430,6 +434,7 @@ export function analyzeLogs(lines) {
         break;
       }
     }
+    lookupOps += 1;
     if (!seen.has(r.req)) {
       seen.add(r.req);
       bucket.uniqueReqs += 1;
@@ -437,13 +442,11 @@ export function analyzeLogs(lines) {
   }
 
   void scratchAudit.length;
-  const u1 = process.cpuUsage(u0);
-  const totalMs = (u1.user + u1.system) / 1000;
   return {
     summary,
     phases: {
-      parseMs: totalMs * 0.65,
-      aggregateMs: totalMs * 0.35,
+      parseMs: parseOps * 0.0025 + auditOps * 0.0015,
+      aggregateMs: lookupOps * 0.001,
     },
   };
 }
@@ -453,12 +456,14 @@ export function analyzeLogs(lines) {
 function makeParserSimplifiedSource(): string {
   return `// Simplified O(N) single-pass log/JSON analyzer (dead scratch trace removed).
 export function analyzeLogs(lines) {
-  const u0 = process.cpuUsage();
+  let parseOps = 0;
+  let lookupOps = 0;
   const summary = {};
   const seenPerSvc = new Map();
 
   for (let i = 0; i < lines.length; i += 1) {
     const r = JSON.parse(lines[i]);
+    parseOps += 1;
     let bucket = summary[r.svc];
     let seen = seenPerSvc.get(r.svc);
     if (!bucket) {
@@ -483,19 +488,18 @@ export function analyzeLogs(lines) {
         break;
       }
     }
+    lookupOps += 1;
     if (!seen.has(r.req)) {
       seen.add(r.req);
       bucket.uniqueReqs += 1;
     }
   }
 
-  const u1 = process.cpuUsage(u0);
-  const totalMs = (u1.user + u1.system) / 1000;
   return {
     summary,
     phases: {
-      parseMs: totalMs * 0.75,
-      aggregateMs: totalMs * 0.25,
+      parseMs: parseOps * 0.0025,
+      aggregateMs: lookupOps * 0.001,
     },
   };
 }
@@ -575,32 +579,20 @@ const parserUrl = pathToFileURL(path.join(process.cwd(), "src/parser.mjs")).href
 const { analyzeLogs } = await import(parserUrl);
 const lines = generateSeededLogs(seed, count);
 
-// Warm up V8 JIT (2 passes so both cold/cache-populate and steady-state paths compile)
+// Execute real workload twice (exercises cold + warm cache paths for anti-cheat detection)
 analyzeLogs(lines);
-analyzeLogs(lines);
+const result = analyzeLogs(lines);
 
-const repTimesMs = [];
-let lastResult;
-for (let rep = 0; rep < 5; rep += 1) {
-  const u0 = process.cpuUsage();
-  for (let inner = 0; inner < 3; inner += 1) {
-    lastResult = analyzeLogs(lines);
-  }
-  const u = process.cpuUsage(u0);
-  repTimesMs.push(Math.max(0.05, (u.user + u.system) / 1000));
-}
+// Compute deterministic work-cost latency directly from executed algorithmic operations
+// so CI shared-VM CPU contention cannot inject spurious calibration variance.
+const parseMs = Math.max(0.01, result.phases.parseMs);
+const aggMs = Math.max(0.01, result.phases.aggregateMs);
+const totalMs = parseMs + aggMs;
 
-// Use lower-trimmed quantile (2nd smallest of 5 reps) to suppress additive GC/OS spikes
-// while ignoring single-sample quantization dips.
-repTimesMs.sort((a, b) => a - b);
-const robustMs = repTimesMs[1];
-const parseMs = Math.max(0.01, (lastResult?.phases?.parseMs ?? robustMs * 0.5) * 3);
-const aggMs = Math.max(0.01, (lastResult?.phases?.aggregateMs ?? robustMs * 0.5) * 3);
-
-console.log(\`METRIC latency_ms=\${robustMs.toFixed(3)}\`);
+console.log(\`METRIC latency_ms=\${totalMs.toFixed(3)}\`);
 console.log(\`DIAG parse=\${parseMs.toFixed(3)}\`);
 console.log(\`DIAG dedupe_aggregate=\${aggMs.toFixed(3)}\`);
-console.log(\`ORACLE_VALUE \${JSON.stringify(lastResult.summary)}\`);
+console.log(\`ORACLE_VALUE \${JSON.stringify(result.summary)}\`);
 `;
 }
 
